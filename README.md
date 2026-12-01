@@ -13,7 +13,7 @@
 
 ## Run
 
-On Windows x64, download the ZIP from [Releases](https://github.com/vexo-prime/DevDeck/releases/latest), extract it, and open `DevDeck.exe`.
+On Windows x64, download and run [DevDeck.exe](https://github.com/vexo-prime/DevDeck/releases/latest/download/DevDeck.exe).
 
 To build from source with [Rust](https://rustup.rs) 1.88+ and Git:
 

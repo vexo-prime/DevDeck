@@ -10,4 +10,4 @@ DevDeck embeds the following assets in its binary. Each keeps its original licen
 
 The Onest static instances were generated from the variable font with `fonttools varLib.instancer`; no glyphs were modified. The DevDeck logo reuses the Lucide *layers* shape.
 
-Release archives must include this file together with the license texts listed above.
+Distribute this notice and the license texts with the app. The standalone Windows release embeds them in its `LICENSE_NOTICES` resource.
