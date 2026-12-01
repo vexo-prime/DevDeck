@@ -4,12 +4,15 @@ use iced::{Color, Element};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Branch,
+    Chat,
     Check,
     Close,
     Copy,
     File,
     Folder,
+    Globe,
     Logo,
+    Plus,
     Minimize,
     Maximize,
     Play,
@@ -23,11 +26,14 @@ impl Icon {
     fn bytes(self) -> &'static [u8] {
         match self {
             Icon::Branch => include_bytes!("../assets/icons/git-branch.svg"),
+            Icon::Chat => include_bytes!("../assets/icons/message-square.svg"),
             Icon::Check => include_bytes!("../assets/icons/check.svg"),
             Icon::Close => include_bytes!("../assets/icons/x.svg"),
             Icon::Copy | Icon::Restore => include_bytes!("../assets/icons/copy.svg"),
             Icon::File => include_bytes!("../assets/icons/file-pen.svg"),
             Icon::Folder => include_bytes!("../assets/icons/folder.svg"),
+            Icon::Globe => include_bytes!("../assets/icons/external-link.svg"),
+            Icon::Plus => include_bytes!("../assets/icons/plus.svg"),
             Icon::Logo => include_bytes!("../assets/icons/layers.svg"),
             Icon::Minimize => include_bytes!("../assets/icons/minus.svg"),
             Icon::Maximize | Icon::Stop => include_bytes!("../assets/icons/square.svg"),

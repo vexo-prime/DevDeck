@@ -4,11 +4,11 @@ use iced::{Center, Element, Fill, Length, Padding};
 
 use crate::app::{DevDeck, Group, Message};
 use crate::icon::{Icon, icon};
-use crate::model::{Session, Status, ago};
+use crate::model::{Agent, Session, Status, ago};
 use crate::theme;
 use crate::ui::{caption, dot, primary, quiet, status_dot};
 
-const WIDTH: f32 = 360.0;
+const WIDTH: f32 = 390.0;
 const FILES_SHOWN: usize = 8;
 
 pub fn view(state: &DevDeck) -> Element<'_, Message> {
@@ -89,7 +89,13 @@ pub fn view(state: &DevDeck) -> Element<'_, Message> {
         scrollable(container(content).padding(Padding { top: 20.0, right: 22.0, bottom: 12.0, left: 22.0 }))
             .style(theme::scroll)
             .height(Fill),
-        container(actions(session)).padding(Padding { top: 10.0, right: 22.0, bottom: 16.0, left: 22.0 }),
+        rule::horizontal(1).style(theme::divider),
+        container(actions(state, session)).padding(Padding {
+            top: 14.0,
+            right: 22.0,
+            bottom: 16.0,
+            left: 22.0
+        }),
     ]
     .width(Length::Fixed(WIDTH));
 
@@ -111,33 +117,30 @@ fn decision<'a>(state: &'a DevDeck, session: &'a Session, fade: f32) -> Element<
         .into();
     }
 
-    let label =
-        if session.status == Status::Waiting { "The agent is asking" } else { "Something went wrong" };
-    let hint = format!("Answer in {} — DevDeck only watches.", session.agent.name());
+    let (label, hint) = if session.status == Status::Waiting {
+        let hint = if session.agent == Agent::OpenCode {
+            "Press Open chat below to answer.".to_string()
+        } else {
+            format!("If the {} window is still open, answer there.", session.agent.name())
+        };
 
-    let mut card = column![
-        text(label).size(11).font(theme::MEDIUM).color(theme::fade(session.status.tint(), fade)),
+        ("The agent is asking you", hint)
+    } else {
+        ("Something went wrong", "Open the chat to see the details and continue.".to_string())
+    };
+
+    let card = column![
+        text(label).size(12).font(theme::SEMIBOLD).color(theme::fade(session.status.tint(), fade)),
         text(session.request.as_deref().unwrap_or(&session.summary))
-            .size(13)
+            .size(14)
             .color(theme::fade(theme::INK, fade)),
-    ]
-    .spacing(6);
-
-    if session.status == Status::Waiting {
-        card = card.push(text(hint).size(11).color(theme::fade(theme::MUTED, fade)));
-    }
-
-    let buttons = row![
-        primary(state, Icon::Copy, "Copy resume", 128.0, Message::CopyResume(session.key())),
-        quiet(Icon::Check, "Mark seen", Message::MarkReviewed(session.key())),
+        text(hint).size(12).color(theme::fade(theme::MUTED, fade)),
+        container(quiet(Icon::Check, "Remove from Needs you", Message::MarkReviewed(session.key())))
+            .padding(Padding { top: 6.0, ..Padding::ZERO }),
     ]
     .spacing(8);
 
-    container(card.push(container(buttons).padding(Padding { top: 6.0, ..Padding::ZERO })))
-        .padding(14)
-        .width(Fill)
-        .style(theme::card)
-        .into()
+    container(card).padding(14).width(Fill).style(theme::card).into()
 }
 
 fn activity<'a>(state: &'a DevDeck, session: &'a Session, fade: f32) -> Element<'a, Message> {
@@ -245,12 +248,27 @@ fn changes<'a>(state: &'a DevDeck, session: &'a Session, fade: f32) -> Element<'
     .into()
 }
 
-fn actions(session: &Session) -> Element<'_, Message> {
-    row![
-        quiet(Icon::Folder, "Folder", Message::OpenFolder(session.directory.clone())),
-        quiet(Icon::Terminal, "Terminal", Message::OpenTerminal(session.directory.clone())),
-        quiet(Icon::Copy, "Resume", Message::CopyResume(session.key())),
-    ]
-    .spacing(8)
-    .into()
+fn actions<'a>(state: &'a DevDeck, session: &'a Session) -> Element<'a, Message> {
+    let mut content =
+        column![primary(state, Icon::Chat, "Open chat", WIDTH - 44.0, Message::OpenChat(session.key()))]
+            .spacing(8);
+
+    if matches!(session.status, Status::Running | Status::Waiting) && session.agent != Agent::OpenCode {
+        content = content.push(
+            text("This session may be open elsewhere. Opening it here starts a second client.")
+                .size(11)
+                .color(theme::AMBER),
+        );
+    }
+
+    content
+        .push(
+            row![
+                quiet(Icon::Copy, "Copy brief", Message::CopyBrief(session.key())),
+                quiet(Icon::Terminal, "Terminal", Message::OpenTerminal(session.directory.clone())),
+                quiet(Icon::Folder, "Folder", Message::OpenFolder(session.directory.clone())),
+            ]
+            .spacing(8),
+        )
+        .into()
 }

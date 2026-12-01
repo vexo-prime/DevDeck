@@ -55,23 +55,6 @@ pub fn edit_file(path: &Path) -> std::io::Result<()> {
     if cfg!(windows) { Command::new("notepad").arg(path).spawn().map(drop) } else { open_path(path) }
 }
 
-pub fn open_terminal(directory: &Path) -> std::io::Result<()> {
-    if !directory.is_dir() {
-        return Err(std::io::ErrorKind::NotFound.into());
-    }
-
-    #[cfg(windows)]
-    {
-        let mut command = Command::new("cmd");
-        hide_window(&mut command);
-        command.args(["/D", "/C", "start", "", "cmd", "/K"]).current_dir(directory).spawn().map(drop)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open").args(["-a", "Terminal"]).arg(directory).spawn().map(drop)
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        Command::new("x-terminal-emulator").current_dir(directory).spawn().map(drop)
-    }
+pub fn open_port(port: u16) -> std::io::Result<()> {
+    open_path(Path::new(&format!("http://localhost:{port}")))
 }

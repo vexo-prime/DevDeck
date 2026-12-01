@@ -3,12 +3,14 @@ use iced::widget::{Column, column, container, row, scrollable, text};
 use iced::{Center, Element, Fill, Padding};
 
 use crate::app::{DevDeck, Message};
+use crate::config::ServiceSpec;
 use crate::icon::Icon;
 use crate::services::{Level, State};
 use crate::theme;
-use crate::ui::{caption, clock_time, elapsed, primary, quiet, switch};
+use crate::ui::{caption, clock_time, elapsed, quiet, switch};
 
 const LOG_SHOWN: usize = 60;
+const SUGGESTIONS_SHOWN: usize = 6;
 
 pub fn view(state: &DevDeck) -> Element<'_, Message> {
     let entrance = state.swap.interpolate(0.0, 1.0, state.now);
@@ -16,15 +18,15 @@ pub fn view(state: &DevDeck) -> Element<'_, Message> {
     let running = services.iter().filter(|service| service.state.is_on()).count();
 
     let subtitle = if services.is_empty() {
-        "Nothing configured yet".to_string()
+        "Run your site, API or database from here instead of keeping a terminal open for each".to_string()
     } else {
-        format!("{running} of {} running", services.len())
+        format!("{running} of {} running · flip a switch to start or stop", services.len())
     };
 
     let mut header = row![
         column![
             text("Services").size(22).font(theme::MEDIUM).color(theme::fade(theme::INK, entrance)),
-            text(subtitle).size(12).color(theme::fade(theme::MUTED, entrance)),
+            text(subtitle).size(13).color(theme::fade(theme::MUTED, entrance)),
         ]
         .spacing(4)
         .width(Fill),
@@ -54,85 +56,23 @@ pub fn view(state: &DevDeck) -> Element<'_, Message> {
     }
 
     if services.is_empty() {
-        let example = "[[service]]\nname = \"web\"\ncommand = \"npm run dev\"\ndirectory = \"C:/code/my-site\"\nport = 5173";
-
-        content = content.push(
-            container(
-                column![
-                    text("Add the commands you run every day").size(14).font(theme::MEDIUM),
-                    text("DevDeck starts and stops them, collects their output and tells you when a port is taken. Only commands from your own config file are ever run.")
-                        .size(12)
-                        .color(theme::SECONDARY),
-                    container(text(example).size(11).font(theme::MONO).color(theme::SECONDARY))
-                        .padding(12)
-                        .width(Fill)
-                        .style(theme::code),
-                    primary(state, Icon::File, "Open config", 128.0, Message::EditServices),
-                ]
-                .spacing(14),
-            )
-            .padding(20)
-            .width(Fill)
-            .style(theme::card),
-        );
+        content = content.push(explainer());
     } else {
-        let rows = Column::with_children(services.iter().enumerate().map(|(index, service)| {
-            let reveal = state.reveal(index) * entrance;
-            let uptime = if service.state.is_on() {
-                elapsed(state.clock.saturating_sub(service.started) / 1000)
-            } else {
-                "—".into()
-            };
-            let port = service.spec.port.map_or_else(String::new, |port| format!(":{port}"));
-
-            container(
-                row![
-                    switch(state, index),
-                    container(
-                        column![
-                            text(service.spec.name.as_str()).size(13).color(theme::fade(theme::INK, reveal)),
-                            text(service.spec.command.as_str())
-                                .size(11)
-                                .font(theme::MONO)
-                                .color(theme::fade(theme::MUTED, reveal))
-                                .wrapping(Wrapping::None),
-                        ]
-                        .spacing(3),
-                    )
-                    .width(Fill)
-                    .clip(true),
-                    text(service.state.label()).size(12).color(theme::fade(service.state.tint(), reveal)),
-                    container(
-                        text(port).size(12).font(theme::MONO).color(theme::fade(theme::SECONDARY, reveal))
-                    )
-                    .width(56)
-                    .align_x(iced::Right),
-                    container(
-                        text(uptime)
-                            .size(11)
-                            .font(theme::MONO)
-                            .color(theme::fade(theme::FAINT, reveal))
-                            .wrapping(Wrapping::None),
-                    )
-                    .width(64)
-                    .align_x(iced::Right),
-                ]
-                .spacing(16)
-                .align_y(Center),
-            )
-            .padding([12, 14])
-            .into()
-        }));
-
-        content = content.push(container(rows).width(Fill).style(theme::card));
+        content = content.push(list(state, entrance));
 
         if services.iter().any(|service| service.state == State::External) {
             content = content.push(
                 text("“Port in use” means something outside DevDeck is already listening on that port.")
-                    .size(11)
+                    .size(12)
                     .color(theme::AMBER),
             );
         }
+    }
+
+    let suggestions = state.suggestions();
+
+    if !suggestions.is_empty() {
+        content = content.push(found(suggestions));
     }
 
     let lines = state.supervisor.log.latest(LOG_SHOWN);
@@ -189,6 +129,142 @@ pub fn view(state: &DevDeck) -> Element<'_, Message> {
     ]
     .spacing(26)
     .into()
+}
+
+fn explainer<'a>() -> Element<'a, Message> {
+    let step = |number: &'a str, title: &'a str, body: &'a str| {
+        container(
+            column![
+                text(number).size(12).font(theme::MONO).color(theme::AMBER),
+                text(title).size(14).font(theme::SEMIBOLD).color(theme::INK),
+                text(body).size(12).color(theme::MUTED),
+            ]
+            .spacing(6),
+        )
+        .padding(14)
+        .width(Fill)
+        .height(112)
+        .style(theme::card)
+    };
+
+    row![
+        step("1", "Add a command", "Pick one found below, or write your own in Edit config."),
+        step("2", "Flip its switch", "It runs in the background. No extra terminal window."),
+        step("3", "Watch it here", "Its output and crashes show up on this screen."),
+    ]
+    .spacing(10)
+    .into()
+}
+
+fn list(state: &DevDeck, entrance: f32) -> Element<'_, Message> {
+    let rows = Column::with_children(state.supervisor.services.iter().enumerate().map(|(index, service)| {
+        let reveal = state.reveal(index) * entrance;
+        let uptime = if service.state.is_on() {
+            elapsed(state.clock.saturating_sub(service.started) / 1000)
+        } else {
+            String::new()
+        };
+
+        let mut line = row![
+            switch(state, index),
+            container(
+                column![
+                    text(service.spec.name.as_str())
+                        .size(14)
+                        .font(theme::MEDIUM)
+                        .color(theme::fade(theme::INK, reveal))
+                        .wrapping(Wrapping::None),
+                    text(service.spec.command.as_str())
+                        .size(12)
+                        .font(theme::MONO)
+                        .color(theme::fade(theme::MUTED, reveal))
+                        .wrapping(Wrapping::None),
+                ]
+                .spacing(3),
+            )
+            .width(Fill)
+            .clip(true),
+            column![
+                text(service.state.label())
+                    .size(12)
+                    .font(theme::SEMIBOLD)
+                    .color(theme::fade(service.state.tint(), reveal)),
+                text(uptime).size(11).font(theme::MONO).color(theme::fade(theme::FAINT, reveal)),
+            ]
+            .spacing(3)
+            .align_x(iced::Right),
+        ]
+        .spacing(16)
+        .align_y(Center);
+
+        if let Some(port) = service.spec.port {
+            line = line.push(if matches!(service.state, State::Running | State::External) {
+                quiet(Icon::Globe, "Open", Message::OpenPort(port))
+            } else {
+                container(
+                    text(format!(":{port}"))
+                        .size(12)
+                        .font(theme::MONO)
+                        .color(theme::fade(theme::MUTED, reveal)),
+                )
+                .padding([7, 11])
+                .into()
+            });
+        }
+
+        container(line).padding([12, 14]).into()
+    }));
+
+    container(rows).width(Fill).style(theme::card).into()
+}
+
+fn found(suggestions: Vec<&ServiceSpec>) -> Element<'_, Message> {
+    let hidden = suggestions.len().saturating_sub(SUGGESTIONS_SHOWN);
+    let rows = Column::with_children(suggestions.into_iter().take(SUGGESTIONS_SHOWN).map(|spec| {
+        container(
+            row![
+                container(
+                    column![
+                        text(spec.name.as_str()).size(13).color(theme::INK).wrapping(Wrapping::None),
+                        text(format!(
+                            "{}  ·  {}",
+                            spec.command,
+                            spec.directory.components().collect::<std::path::PathBuf>().display()
+                        ))
+                        .size(11)
+                        .font(theme::MONO)
+                        .color(theme::MUTED)
+                        .wrapping(Wrapping::None),
+                    ]
+                    .spacing(3),
+                )
+                .width(Fill)
+                .clip(true),
+                quiet(Icon::Plus, "Add", Message::AddService(spec.clone())),
+            ]
+            .spacing(14)
+            .align_y(Center),
+        )
+        .padding([10, 14])
+        .into()
+    }));
+
+    let mut section = column![
+        row![
+            text("Found in your projects").size(13).font(theme::SEMIBOLD).color(theme::INK),
+            text("adding only saves the command, nothing starts yet").size(12).color(theme::FAINT),
+        ]
+        .spacing(10),
+        container(rows).width(Fill).style(theme::card),
+    ]
+    .spacing(10);
+
+    if hidden > 0 {
+        section =
+            section.push(text(format!("{hidden} more appear as you add these")).size(11).color(theme::FAINT));
+    }
+
+    section.into()
 }
 
 impl State {

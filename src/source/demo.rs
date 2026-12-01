@@ -168,6 +168,12 @@ pub fn snapshot(now: u64) -> Snapshot {
         ],
         sources: vec![Agent::Claude, Agent::Codex, Agent::OpenCode],
         problems: Vec::new(),
+        suggestions: vec![ServiceSpec {
+            name: "admin".into(),
+            command: "pnpm run dev".into(),
+            directory: PathBuf::from("demo").join("admin"),
+            port: None,
+        }],
     }
 }
 

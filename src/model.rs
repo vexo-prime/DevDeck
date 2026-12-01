@@ -17,14 +17,27 @@ impl Agent {
         }
     }
 
-    pub fn resume_command(self, id: &str) -> Option<String> {
-        let safe = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    pub fn resume_arguments(self, id: &str) -> Option<[String; 2]> {
+        let safe = !id.starts_with('-')
+            && !id.is_empty()
+            && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        let flag = match self {
+            Agent::Claude => "--resume",
+            Agent::Codex => "resume",
+            Agent::OpenCode => "--session",
+        };
 
-        safe.then(|| match self {
-            Agent::Claude => format!("claude --resume {id}"),
-            Agent::Codex => format!("codex resume {id}"),
-            Agent::OpenCode => format!("opencode --session {id}"),
-        })
+        safe.then(|| [flag.to_string(), id.to_string()])
+    }
+
+    pub fn resume_command(self, id: &str) -> Option<String> {
+        let program = match self {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
+            Agent::OpenCode => "opencode",
+        };
+
+        self.resume_arguments(id).map(|arguments| format!("{program} {}", arguments.join(" ")))
     }
 }
 
@@ -111,6 +124,17 @@ impl Session {
         format!("{}:{}", self.agent.name(), self.id)
     }
 
+    pub fn preview(&self) -> String {
+        let latest = || self.events.iter().find(|event| event.kind == EventKind::Reply);
+
+        match self.status {
+            Status::Waiting => self.request.clone().unwrap_or_else(|| self.summary.clone()),
+            Status::Failed => self.summary.clone(),
+            Status::Running => format!("Now: {}", self.summary),
+            Status::Done => latest().map_or_else(|| self.summary.clone(), |event| event.text.clone()),
+        }
+    }
+
     pub fn project(&self) -> String {
         self.directory
             .file_name()
@@ -149,6 +173,45 @@ pub struct Limit {
     pub label: String,
     pub used: f32,
     pub resets_at: u64,
+}
+
+pub fn brief(session: &Session, repo: Option<&Repo>) -> String {
+    let mut lines = vec![
+        format!("# Continue this task: {}", session.title),
+        String::new(),
+        format!("- Agent so far: {}", session.agent.name()),
+        format!("- Folder: {}", session.directory.display()),
+    ];
+
+    if let Some(repo) = repo {
+        lines.push(format!("- Branch: {}", repo.branch));
+    }
+
+    lines.push(format!("- State: {} ({})", session.status.label(), session.summary));
+
+    if let Some(request) = &session.request {
+        lines.push(format!("- Open question: {request}"));
+    }
+
+    if !session.events.is_empty() {
+        lines.extend([String::new(), "## Recent steps, oldest first".into()]);
+        lines.extend(
+            session.events.iter().rev().map(|event| format!("- {}: {}", event.kind.label(), event.text)),
+        );
+    }
+
+    if let Some(repo) = repo.filter(|repo| !repo.files.is_empty()) {
+        lines.extend([String::new(), "## Uncommitted changes in the repository".into()]);
+        lines.extend(
+            repo.files
+                .iter()
+                .take(40)
+                .map(|file| format!("- {} (+{} -{})", file.path, file.added, file.removed)),
+        );
+    }
+
+    lines.push(String::new());
+    lines.join("\n")
 }
 
 pub fn now_ms() -> u64 {
@@ -197,9 +260,42 @@ mod tests {
     }
 
     #[test]
+    fn the_brief_carries_the_question_steps_and_changes() {
+        let session = Session {
+            id: "a".into(),
+            agent: Agent::Claude,
+            title: "Fix checkout".into(),
+            model: String::new(),
+            directory: "C:/code/shop".into(),
+            status: Status::Waiting,
+            summary: "Waiting for your answer".into(),
+            request: Some("Which database?".into()),
+            updated: 0,
+            started: 0,
+            events: vec![
+                Event { kind: EventKind::Command, text: "newer".into(), at: 2 },
+                Event { kind: EventKind::You, text: "older".into(), at: 1 },
+            ],
+        };
+        let repo = Repo {
+            branch: "fix".into(),
+            files: vec![FileChange { path: "a.rs".into(), added: 2, removed: 1 }],
+            truncated: false,
+        };
+
+        let text = brief(&session, Some(&repo));
+
+        assert!(text.contains("Open question: Which database?"));
+        assert!(text.contains("Branch: fix"));
+        assert!(text.find("older").unwrap() < text.find("newer").unwrap());
+        assert!(text.contains("a.rs (+2 -1)"));
+    }
+
+    #[test]
     fn resume_command_rejects_ids_that_could_inject_shell_syntax() {
         assert_eq!(Agent::Claude.resume_command("ab-1_2").as_deref(), Some("claude --resume ab-1_2"));
         assert_eq!(Agent::Codex.resume_command("a & calc"), None);
         assert_eq!(Agent::OpenCode.resume_command(""), None);
+        assert_eq!(Agent::Claude.resume_command("--dangerously-skip-permissions"), None);
     }
 }

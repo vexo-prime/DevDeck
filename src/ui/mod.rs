@@ -99,11 +99,14 @@ pub fn primary<'a>(
     message: Message,
 ) -> Element<'a, Message> {
     let base = button(
-        row![icon(glyph, 13.0, theme::BUTTON_INK), text(label).size(12).font(theme::SEMIBOLD)]
-            .spacing(7)
-            .align_y(Center),
+        container(
+            row![icon(glyph, 14.0, theme::BUTTON_INK), text(label).size(13).font(theme::SEMIBOLD)]
+                .spacing(8)
+                .align_y(Center),
+        )
+        .center_x(Fill),
     )
-    .padding([7, 12])
+    .padding([8, 12])
     .width(width)
     .style(theme::primary)
     .on_press(message);

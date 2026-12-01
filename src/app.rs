@@ -10,12 +10,15 @@ use iced::window::{self, Direction, UserAttention};
 use iced::{Element, Fill, Subscription, Task, Theme, clipboard, time};
 
 use crate::config::{self, Reviewed, ServiceSpec};
-use crate::model::{Repo, Session, Status, now_ms};
+use crate::model::{self, Repo, Session, Status, now_ms};
 use crate::services::{self, State, Supervisor};
 use crate::source::{Locations, Scanner, Snapshot, demo};
-use crate::{platform, theme, ui};
+use crate::{launch, platform, theme, ui};
 
 pub const SEARCH: widget::Id = widget::Id::new("search");
+pub const LIST: widget::Id = widget::Id::new("tasks");
+
+const REOPEN_AFTER: Duration = Duration::from_secs(3);
 
 const POLL: Duration = Duration::from_millis(2500);
 const URGENT_FOR: u64 = 24 * 60 * 60 * 1000;
@@ -53,6 +56,14 @@ pub enum Group {
 impl Group {
     pub const ALL: [Group; 3] = [Group::Attention, Group::Working, Group::Finished];
 
+    pub fn hint(self) -> &'static str {
+        match self {
+            Group::Attention => "an agent asked something or hit an error",
+            Group::Working => "agents busy right now",
+            Group::Finished => "done or idle, last 48 hours",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Group::Attention => "Needs you",
@@ -74,10 +85,14 @@ pub enum Message {
     Select(String),
     Dismiss,
     Search(String),
+    SearchSubmit,
     MarkReviewed(String),
     OpenFolder(PathBuf),
     OpenTerminal(PathBuf),
-    CopyResume(String),
+    CopyBrief(String),
+    OpenChat(String),
+    AddService(ServiceSpec),
+    OpenPort(u16),
     ToggleService(usize),
     StartAll,
     StopAll,
@@ -126,6 +141,7 @@ pub struct DevDeck {
     scanner: Arc<Mutex<Scanner>>,
     scanning: bool,
     probing: bool,
+    opened: Option<(String, Instant)>,
     pending_specs: Option<Vec<ServiceSpec>>,
     attention: HashSet<String>,
     open_at_start: Option<usize>,
@@ -167,6 +183,7 @@ impl DevDeck {
             scanner: Arc::new(Mutex::new(Scanner::new(locations))),
             scanning: false,
             probing: false,
+            opened: None,
             pending_specs: None,
             attention: HashSet::new(),
             open_at_start: options.select,
@@ -407,6 +424,87 @@ impl DevDeck {
         self.panel.go_mut(true, self.now);
     }
 
+    fn step(&mut self, direction: isize) -> Task<Message> {
+        let keys: Vec<String> = self.visible().iter().map(|(_, session)| session.key()).collect();
+        let current = self.selected.as_ref().and_then(|selected| keys.iter().position(|key| key == selected));
+        let last = keys.len().saturating_sub(1);
+        let next = current.map_or(0, |position| position.saturating_add_signed(direction).min(last));
+
+        let Some(key) = keys.into_iter().nth(next) else {
+            return Task::none();
+        };
+
+        self.select(key);
+
+        let offset = if last == 0 { 0.0 } else { next as f32 / last as f32 };
+        widget::operation::snap_to(LIST, widget::operation::RelativeOffset { x: 0.0, y: offset })
+    }
+
+    fn enter_target(&self) -> Option<String> {
+        let selected = self.selected.as_ref().filter(|_| self.view == View::Tasks)?;
+
+        self.visible().iter().any(|(_, session)| session.key() == *selected).then(|| selected.clone())
+    }
+
+    fn just_opened(&mut self, key: &str) -> bool {
+        let recent = self
+            .opened
+            .as_ref()
+            .is_some_and(|(last, at)| last == key && self.now.duration_since(*at) < REOPEN_AFTER);
+
+        if !recent {
+            self.opened = Some((key.to_string(), self.now));
+        }
+
+        recent
+    }
+
+    fn open_chat(&mut self, key: &str) -> Task<Message> {
+        if self.demo {
+            self.notify("Demo sessions have no real chat");
+            return Task::none();
+        }
+
+        let Some(session) = self.find(key).cloned() else {
+            return Task::none();
+        };
+
+        if self.just_opened(key) {
+            return Task::none();
+        }
+
+        let Some(arguments) = session.agent.resume_arguments(&session.id) else {
+            self.notify("This session id cannot be opened safely");
+            return Task::none();
+        };
+        let opened = launch::find_program(session.agent)
+            .ok_or_else(|| format!("{} command not found", session.agent.name()))
+            .and_then(|program| {
+                launch::chat(&program, &arguments, &session.directory).map_err(|error| error.to_string())
+            });
+
+        match opened {
+            Ok(()) => {
+                self.notify(format!("Opening the chat in {}…", session.agent.name()));
+                Task::none()
+            }
+            Err(error) => {
+                self.notify(format!("{error} — resume command copied"));
+                session.agent.resume_command(&session.id).map_or_else(Task::none, clipboard::write)
+            }
+        }
+    }
+
+    pub fn suggestions(&self) -> Vec<&ServiceSpec> {
+        self.snapshot
+            .suggestions
+            .iter()
+            .filter(|suggestion| {
+                !self.supervisor.services.iter().any(|service| service.spec.directory == suggestion.directory)
+            })
+            .collect()
+    }
+
     fn dismiss(&mut self) {
         self.selected = None;
         self.panel.go_mut(false, self.now);
@@ -469,6 +567,11 @@ impl DevDeck {
             Message::Select(key) => self.select(key),
             Message::Dismiss => self.dismiss(),
             Message::Search(query) => self.query = query,
+            Message::SearchSubmit => {
+                if let Some(key) = self.visible().first().map(|(_, session)| session.key()) {
+                    self.select(key);
+                }
+            }
             Message::MarkReviewed(key) => {
                 if let Some(updated) = self.find(&key).map(|session| session.updated) {
                     self.reviewed.insert(key.clone(), updated);
@@ -492,15 +595,37 @@ impl DevDeck {
                 if self.demo {
                     self.notify("Demo data has no real folders");
                 } else {
-                    self.report(platform::open_terminal(&path));
+                    self.report(launch::open_terminal(&path));
                 }
             }
-            Message::CopyResume(key) => {
-                if let Some(command) =
-                    self.find(&key).and_then(|session| session.agent.resume_command(&session.id))
-                {
-                    self.notify("Resume command copied");
-                    return clipboard::write(command);
+            Message::OpenChat(key) => return self.open_chat(&key),
+            Message::CopyBrief(key) => {
+                if let Some(session) = self.find(&key) {
+                    let text = model::brief(session, self.repo(session));
+                    self.notify("Task brief copied — paste it into any agent");
+                    return clipboard::write(text);
+                }
+            }
+            Message::AddService(spec) => {
+                if self.demo {
+                    self.notify("Run without --demo to add real services");
+                } else {
+                    match config::append(&self.config_path(), spec) {
+                        Ok(specs) => {
+                            self.config_error = None;
+                            self.configure(specs);
+                            self.sync_switches();
+                            self.notify("Added — flip its switch to start it");
+                        }
+                        Err(error) => self.notify(format!("Could not add: {error}")),
+                    }
+                }
+            }
+            Message::OpenPort(port) => {
+                if self.demo {
+                    self.notify("Demo services have no real pages");
+                } else {
+                    self.report(platform::open_port(port));
                 }
             }
             Message::ToggleService(index) => {
@@ -540,12 +665,19 @@ impl DevDeck {
             Message::Shine(hovered) => {
                 self.shine = if hovered { smooth(false, 760).go(true, self.now) } else { smooth(false, 760) };
             }
-            Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => match key {
+            Message::Key(keyboard::Event::KeyPressed { key, modifiers, repeat, .. }) => match key {
                 Key::Character(character) if modifiers.command() && character.as_str() == "k" => {
                     self.view = View::Tasks;
                     return widget::operation::focus(SEARCH);
                 }
                 Key::Named(Named::Escape) if self.selected.is_some() => self.dismiss(),
+                Key::Named(Named::ArrowDown) if self.view == View::Tasks => return self.step(1),
+                Key::Named(Named::ArrowUp) if self.view == View::Tasks => return self.step(-1),
+                Key::Named(Named::Enter) if !repeat && modifiers.is_empty() => {
+                    if let Some(key) = self.enter_target() {
+                        return self.open_chat(&key);
+                    }
+                }
                 _ => {}
             },
             Message::Key(_) | Message::Frame => {}
@@ -744,6 +876,66 @@ mod tests {
 
         deck.configure(Vec::new());
         assert!(deck.supervisor.services.is_empty());
+    }
+
+    #[test]
+    fn arrow_keys_walk_the_list_and_stop_at_the_ends() {
+        let mut deck = deck();
+        let keys: Vec<String> = deck.visible().iter().map(|(_, session)| session.key()).collect();
+
+        let _ = deck.step(1);
+        assert_eq!(deck.selected.as_ref(), keys.first());
+        let _ = deck.step(1);
+        assert_eq!(deck.selected.as_ref(), keys.get(1));
+        let _ = deck.step(-5);
+        assert_eq!(deck.selected.as_ref(), keys.first());
+        let _ = deck.step(100);
+        assert_eq!(deck.selected.as_ref(), keys.last());
+    }
+
+    #[test]
+    fn enter_only_targets_a_selection_that_is_on_screen() {
+        let mut deck = deck();
+        let waiting = key(&deck, Status::Waiting);
+        let _ = deck.update(Message::Select(waiting.clone()));
+        assert_eq!(deck.enter_target(), Some(waiting.clone()));
+
+        let _ = deck.update(Message::Search("docs".into()));
+        assert_eq!(deck.enter_target(), None);
+
+        let _ = deck.update(Message::SearchSubmit);
+        assert_ne!(deck.selected, Some(waiting));
+        assert!(deck.enter_target().is_some());
+
+        let _ = deck.update(Message::Show(View::Services));
+        assert_eq!(deck.enter_target(), None);
+    }
+
+    #[test]
+    fn a_second_open_right_away_is_ignored() {
+        let mut deck = deck();
+
+        assert!(!deck.just_opened("a"));
+        assert!(deck.just_opened("a"));
+        assert!(!deck.just_opened("b"));
+        deck.now += REOPEN_AFTER;
+        assert!(!deck.just_opened("b"));
+    }
+
+    #[test]
+    fn demo_mode_never_opens_chats_or_adds_services() {
+        let mut deck = deck();
+        let waiting = key(&deck, Status::Waiting);
+        let suggestion = deck.suggestions()[0].clone();
+        let before = deck.supervisor.services.len();
+
+        let _ = deck.update(Message::OpenChat(waiting));
+        assert_eq!(
+            deck.notice.as_ref().map(|(text, _)| text.as_str()),
+            Some("Demo sessions have no real chat")
+        );
+        let _ = deck.update(Message::AddService(suggestion));
+        assert_eq!(deck.supervisor.services.len(), before);
     }
 
     #[test]

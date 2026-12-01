@@ -17,16 +17,17 @@ const TEMPLATE: &str = r#"# DevDeck services
 # port = 5173
 "#;
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceSpec {
     pub name: String,
     pub command: String,
     pub directory: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
     #[serde(default, rename = "service")]
@@ -74,6 +75,35 @@ pub fn ensure_template(path: &Path) -> std::io::Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+pub fn append(path: &Path, mut spec: ServiceSpec) -> Result<Vec<ServiceSpec>, String> {
+    let existing = services(path)?;
+
+    if existing.iter().any(|other| other.directory == spec.directory && other.command == spec.command) {
+        return Ok(existing);
+    }
+
+    let base = spec.name.clone();
+    let mut number = 2;
+
+    while existing.iter().any(|other| other.name == spec.name) {
+        spec.name = format!("{base}-{number}");
+        number += 1;
+    }
+
+    ensure_template(path).map_err(|error| error.to_string())?;
+    let current = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let block = toml::to_string(&File { services: vec![spec] }).map_err(|error| error.to_string())?;
+    let updated = format!("{}\n\n{block}", current.trim_end());
+    let parsed = parse(&updated)?;
+    let target = fs::canonicalize(path).map_err(|error| error.to_string())?;
+    let temporary = target.with_extension("tmp");
+    fs::write(&temporary, updated)
+        .and_then(|()| fs::rename(&temporary, &target))
+        .map_err(|error| error.to_string())?;
+
+    Ok(parsed)
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -128,6 +158,27 @@ mod tests {
 
         assert_eq!(services[0].port, Some(3000));
         assert!(parse("[[service]]\nname='web'\ncomand='x'\ndirectory='.'").is_err());
+    }
+
+    #[test]
+    fn appending_keeps_the_file_and_never_duplicates() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        let spec = ServiceSpec {
+            name: "web \"quoted\"".into(),
+            command: "npm run dev".into(),
+            directory: directory.path().into(),
+            port: None,
+        };
+
+        assert_eq!(append(&path, spec.clone()).unwrap().len(), 1);
+        assert_eq!(append(&path, spec.clone()).unwrap().len(), 1);
+        let second = ServiceSpec { command: "cargo run".into(), ..spec.clone() };
+        let all = append(&path, second).unwrap();
+
+        assert_eq!(all[0], spec);
+        assert_eq!(all[1].name, "web \"quoted\"-2");
+        assert!(fs::read_to_string(&path).unwrap().starts_with("# DevDeck services"));
     }
 
     #[test]

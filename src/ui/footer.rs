@@ -10,7 +10,7 @@ const SERVICES_SHOWN: usize = 5;
 
 pub fn view(state: &DevDeck) -> Element<'_, Message> {
     let services: Element<'_, Message> = if state.supervisor.services.is_empty() {
-        text("Add services").size(11).color(theme::MUTED).into()
+        text("Set up services →").size(11).color(theme::MUTED).into()
     } else {
         Row::with_children(state.supervisor.services.iter().take(SERVICES_SHOWN).map(|service| {
             let tint = match service.state {

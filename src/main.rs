@@ -3,10 +3,12 @@
 mod app;
 mod config;
 mod icon;
+mod launch;
 mod model;
 mod platform;
 mod services;
 mod source;
+mod suggest;
 mod theme;
 mod ui;
 

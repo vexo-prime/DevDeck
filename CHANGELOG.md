@@ -4,6 +4,19 @@ All notable changes to DevDeck are documented here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- Open chat button and Enter key to continue a session in a terminal.
+- Copy brief for handing a task to another agent.
+- Service suggestions found in recent projects, added with one click.
+- Open button for running services with a port.
+- Arrow-key navigation.
+
+### Changed
+
+- Higher contrast, two-line task rows with a preview and a status word, and explained groups.
+- A clearer Services screen with a short how-it-works guide.
+
 ## [0.1.0] — 2026-11-30
 
 ### Added

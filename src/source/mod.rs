@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::config::ServiceSpec;
 use crate::model::{Agent, Limit, Repo, Session, clip};
+use crate::suggest;
 
 pub const STALE_AFTER: u64 = 10 * 60 * 1000;
 
@@ -18,6 +20,8 @@ const WINDOW: u64 = 48 * 60 * 60 * 1000;
 const SESSIONS: usize = 24;
 const FILES: usize = 200;
 const REPO_REFRESH: u64 = 8_000;
+const SUGGEST_REFRESH: u64 = 60_000;
+const SUGGESTIONS: usize = 24;
 
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
@@ -25,6 +29,7 @@ pub struct Snapshot {
     pub repos: BTreeMap<PathBuf, Repo>,
     pub limits: Vec<Limit>,
     pub sources: Vec<Agent>,
+    pub suggestions: Vec<ServiceSpec>,
     pub problems: Vec<String>,
 }
 
@@ -67,11 +72,18 @@ pub struct Scanner {
     files: HashMap<PathBuf, Cached>,
     repos: HashMap<PathBuf, (u64, Option<Repo>)>,
     opencode: Vec<Session>,
+    suggested: Option<(u64, Vec<ServiceSpec>)>,
 }
 
 impl Scanner {
     pub fn new(locations: Locations) -> Self {
-        Self { locations, files: HashMap::new(), repos: HashMap::new(), opencode: Vec::new() }
+        Self {
+            locations,
+            files: HashMap::new(),
+            repos: HashMap::new(),
+            opencode: Vec::new(),
+            suggested: None,
+        }
     }
 
     pub fn scan(&mut self, now: u64) -> Snapshot {
@@ -134,7 +146,35 @@ impl Scanner {
             }
         }
 
+        snapshot.suggestions = self.suggestions(&snapshot.sessions, now);
         snapshot
+    }
+
+    fn suggestions(&mut self, sessions: &[Session], now: u64) -> Vec<ServiceSpec> {
+        if let Some((read_at, found)) = &self.suggested
+            && now.saturating_sub(*read_at) < SUGGEST_REFRESH
+        {
+            return found.clone();
+        }
+
+        let mut directories: Vec<&Path> = Vec::new();
+
+        for session in sessions {
+            if !directories.contains(&session.directory.as_path()) {
+                directories.push(&session.directory);
+            }
+        }
+
+        let mut found: Vec<ServiceSpec> = Vec::new();
+
+        for spec in directories.into_iter().flat_map(suggest::detect) {
+            if found.len() < SUGGESTIONS && !found.iter().any(|other| other.directory == spec.directory) {
+                found.push(spec);
+            }
+        }
+
+        self.suggested = Some((now, found.clone()));
+        found
     }
 
     fn read(

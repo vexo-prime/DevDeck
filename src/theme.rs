@@ -3,14 +3,14 @@ use iced::widget::{button, container, rule, scrollable, text_input};
 use iced::{Background, Border, Color, Font, Radians, Shadow, Theme, Vector, color, font, gradient};
 
 pub const BACKGROUND: Color = color!(0x000000);
-pub const INPUT: Color = color!(0x0c0c0c);
-pub const SELECTED: Color = color!(0x141414);
-pub const HOVER: Color = color!(0x181818);
+pub const INPUT: Color = color!(0x101012);
+pub const SELECTED: Color = color!(0x1d1d21);
+pub const HOVER: Color = color!(0x232327);
 
-pub const INK: Color = color!(0xededed);
-pub const SECONDARY: Color = color!(0xadadad);
-pub const MUTED: Color = color!(0x7a7a7a);
-pub const FAINT: Color = color!(0x4a4a4a);
+pub const INK: Color = color!(0xf6f6f7);
+pub const SECONDARY: Color = color!(0xcfcfd4);
+pub const MUTED: Color = color!(0xa2a2aa);
+pub const FAINT: Color = color!(0x7c7c84);
 
 pub const BUTTON: Color = color!(0xe5e5e5);
 pub const BUTTON_HOVER: Color = color!(0xffffff);
@@ -42,7 +42,7 @@ pub fn theme() -> Theme {
 }
 
 pub fn line() -> Color {
-    white(0.07)
+    white(0.12)
 }
 
 pub fn white(a: f32) -> Color {
@@ -82,21 +82,13 @@ pub fn glow(_: &Theme) -> container::Style {
 }
 
 pub fn panel(_: &Theme) -> container::Style {
-    container::Style { background: Some(color!(0x050505).into()), ..container::Style::default() }
+    container::Style { background: Some(color!(0x0a0a0b).into()), ..container::Style::default() }
 }
 
 pub fn card(_: &Theme) -> container::Style {
     container::Style {
         background: Some(INPUT.into()),
         border: Border { color: line(), width: 1.0, radius: 10.0.into() },
-        ..container::Style::default()
-    }
-}
-
-pub fn code(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(BACKGROUND.into()),
-        border: Border { color: line(), width: 1.0, radius: 7.0.into() },
         ..container::Style::default()
     }
 }
@@ -171,11 +163,11 @@ pub fn ghost(_: &Theme, status: button::Status) -> button::Style {
 pub fn outline(_: &Theme, status: button::Status) -> button::Style {
     button::Style {
         border: Border {
-            color: if hovered(status) { white(0.19) } else { line() },
+            color: if hovered(status) { white(0.28) } else { line() },
             width: 1.0,
             radius: 8.0.into(),
         },
-        ..flat(Some(if hovered(status) { HOVER } else { BACKGROUND }), INK, 8.0)
+        ..flat(Some(if hovered(status) { HOVER } else { INPUT }), INK, 8.0)
     }
 }
 
@@ -218,7 +210,7 @@ pub fn row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
         let background = if selected {
             Some(SELECTED)
         } else if hovered(status) {
-            Some(color!(0x0e0e0e))
+            Some(color!(0x141417))
         } else {
             None
         };

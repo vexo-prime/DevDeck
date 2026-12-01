@@ -160,7 +160,7 @@ fn local(path: PathBuf) -> Option<PathBuf> {
     is_local(&path).then_some(path)
 }
 
-fn is_local(path: &Path) -> bool {
+pub fn is_local(path: &Path) -> bool {
     follows_only_local_links(path, LINK_DEPTH)
 }
 
