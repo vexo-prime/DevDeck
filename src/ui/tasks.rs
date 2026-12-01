@@ -31,7 +31,7 @@ pub fn view(state: &DevDeck) -> Element<'_, Message> {
                 .padding(0)
                 .size(12)
                 .style(theme::plain_input),
-            kbd("Ctrl K"),
+            kbd("Ctrl F"),
         ]
         .spacing(8)
         .align_y(Center),
@@ -100,6 +100,20 @@ pub fn view(state: &DevDeck) -> Element<'_, Message> {
             column![text(title).size(13).color(theme::SECONDARY), text(hint).size(12).color(theme::MUTED),]
                 .spacing(6)
                 .padding([20, 12]),
+        );
+    }
+
+    let hidden = state.hidden();
+
+    if hidden > 0 {
+        list = list.push(
+            container(
+                button(text(format!("{hidden} hidden · show them again")).size(12))
+                    .padding([6, 10])
+                    .style(theme::ghost)
+                    .on_press(Message::ShowHidden),
+            )
+            .padding([0, 2]),
         );
     }
 

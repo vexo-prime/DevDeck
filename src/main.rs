@@ -4,6 +4,7 @@ mod app;
 mod config;
 mod icon;
 mod launch;
+mod limits;
 mod model;
 mod platform;
 mod services;

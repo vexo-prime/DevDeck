@@ -1,3 +1,4 @@
+use iced::widget::text::Wrapping;
 use iced::widget::{Row, button, container, row, space, text};
 use iced::{Center, Element};
 
@@ -6,7 +7,48 @@ use crate::services::State;
 use crate::theme;
 use crate::ui::{dot, meter};
 
-const SERVICES_SHOWN: usize = 5;
+const SERVICES_SHOWN: usize = 3;
+
+fn limits(state: &DevDeck) -> Element<'_, Message> {
+    let mut line = Row::new().spacing(16).align_y(Center);
+
+    for limit in state.limits() {
+        let tint = if limit.used > 0.75 { theme::AMBER } else { theme::SECONDARY };
+        let name = limit.agent.name().split(' ').next().unwrap_or_default();
+
+        line = line.push(
+            row![
+                text(format!("{name} {}", limit.label)).size(11).color(theme::MUTED),
+                meter(limit.used, tint, 34.0),
+                text(format!("{:.0}%", limit.used * 100.0))
+                    .size(11)
+                    .font(theme::MONO)
+                    .color(theme::SECONDARY),
+            ]
+            .spacing(6)
+            .align_y(Center),
+        );
+    }
+
+    let problems = state.limit_problems();
+
+    if !problems.is_empty() {
+        line = line.push(text(problems.join(" · ")).size(11).color(theme::AMBER).wrapping(Wrapping::None));
+    } else if state.is_fetching_limits() && state.limits().is_empty() {
+        line = line.push(text("Loading limits…").size(11).color(theme::MUTED));
+    }
+
+    let (label, enable) =
+        if state.memory.live_limits { ("Live limits: on", false) } else { ("Show live limits", true) };
+
+    line.push(
+        button(text(label).size(11).wrapping(Wrapping::None))
+            .padding([3, 8])
+            .style(theme::outline)
+            .on_press(Message::LiveLimits(enable)),
+    )
+    .into()
+}
 
 pub fn view(state: &DevDeck) -> Element<'_, Message> {
     let services: Element<'_, Message> = if state.supervisor.services.is_empty() {
@@ -29,28 +71,9 @@ pub fn view(state: &DevDeck) -> Element<'_, Message> {
         .into()
     };
 
-    let trailing: Element<'_, Message> = if let Some((notice, _)) = &state.notice {
-        text(notice.as_str()).size(11).color(theme::INK).into()
-    } else if !state.snapshot.limits.is_empty() {
-        Row::with_children(state.snapshot.limits.iter().map(|limit| {
-            let tint = if limit.used > 0.75 { theme::AMBER } else { theme::SECONDARY };
-
-            row![
-                text(format!("{} {}", limit.agent.name(), limit.label)).size(11).color(theme::MUTED),
-                meter(limit.used, tint, 34.0),
-                text(format!("{:.0}%", limit.used * 100.0)).size(10).font(theme::MONO).color(theme::FAINT),
-            ]
-            .spacing(6)
-            .align_y(Center)
-            .into()
-        }))
-        .spacing(18)
-        .into()
-    } else {
-        let names: Vec<&str> = state.snapshot.sources.iter().map(|agent| agent.name()).collect();
-        let label = if names.is_empty() { String::new() } else { format!("Watching {}", names.join(" · ")) };
-
-        text(label).size(11).color(theme::FAINT).into()
+    let trailing: Element<'_, Message> = match &state.notice {
+        Some((notice, _)) => text(notice.as_str()).size(11).color(theme::INK).into(),
+        None => limits(state),
     };
 
     container(

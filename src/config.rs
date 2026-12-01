@@ -107,22 +107,28 @@ pub fn append(path: &Path, mut spec: ServiceSpec) -> Result<Vec<ServiceSpec>, St
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
-pub struct Reviewed {
+pub struct Memory {
+    #[serde(default, rename = "sessions")]
+    hidden: BTreeMap<String, u64>,
     #[serde(default)]
-    sessions: BTreeMap<String, u64>,
+    pub live_limits: bool,
 }
 
-impl Reviewed {
+impl Memory {
     pub fn load(path: &Path) -> Self {
         fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
     }
 
-    pub fn contains(&self, key: &str, updated: u64) -> bool {
-        self.sessions.get(key).is_some_and(|seen| *seen >= updated)
+    pub fn is_hidden(&self, key: &str, updated: u64) -> bool {
+        self.hidden.get(key).is_some_and(|seen| *seen >= updated)
     }
 
-    pub fn insert(&mut self, key: String, updated: u64) {
-        self.sessions.insert(key, updated);
+    pub fn hide(&mut self, key: String, updated: u64) {
+        self.hidden.insert(key, updated);
+    }
+
+    pub fn show_all(&mut self) {
+        self.hidden.clear();
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -182,16 +188,20 @@ mod tests {
     }
 
     #[test]
-    fn a_reviewed_session_comes_back_when_it_changes() {
+    fn a_hidden_session_comes_back_when_it_changes() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("state.json");
-        let mut reviewed = Reviewed::default();
-        reviewed.insert("a".into(), 100);
-        reviewed.save(&path).unwrap();
-        reviewed.save(&path).unwrap();
-        let loaded = Reviewed::load(&path);
+        let mut memory = Memory::default();
+        memory.hide("a".into(), 100);
+        memory.live_limits = true;
+        memory.save(&path).unwrap();
+        memory.save(&path).unwrap();
+        let loaded = Memory::load(&path);
 
-        assert!(loaded.contains("a", 100));
-        assert!(!loaded.contains("a", 101));
+        assert!(loaded.live_limits);
+        assert!(loaded.is_hidden("a", 100));
+        assert!(!loaded.is_hidden("a", 101));
+        fs::write(&path, r#"{"sessions":{"old":5}}"#).unwrap();
+        assert!(Memory::load(&path).is_hidden("old", 5));
     }
 }

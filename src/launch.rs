@@ -45,6 +45,33 @@ fn search(paths: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
     })
 }
 
+pub fn claude_app_installed() -> bool {
+    let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|_| cfg!(windows)) else {
+        return false;
+    };
+
+    local.join("AnthropicClaude").is_dir()
+        || std::fs::read_dir(local.join("Packages"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().starts_with("Claude_"))
+}
+
+pub fn open_link(link: &str) -> Result<()> {
+    if !cfg!(windows) {
+        return Err(ErrorKind::Unsupported.into());
+    }
+
+    let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+
+    std::process::Command::new(system.join("System32").join("rundll32.exe"))
+        .arg("url.dll,FileProtocolHandler")
+        .arg(link)
+        .spawn()
+        .map(drop)
+}
+
 pub fn chat(program: &Path, arguments: &[String], directory: &Path) -> Result<()> {
     if !arguments.iter().all(|argument| is_session_argument(argument)) {
         return Err(Error::new(ErrorKind::InvalidInput, "unexpected characters in the session id"));

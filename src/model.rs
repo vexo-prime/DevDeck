@@ -135,6 +135,16 @@ impl Session {
         }
     }
 
+    pub fn desktop_link(&self) -> Option<String> {
+        let uuid = self.id.len() == 36
+            && self.id.char_indices().all(|(index, c)| match index {
+                8 | 13 | 18 | 23 => c == '-',
+                _ => c.is_ascii_hexdigit(),
+            });
+
+        (self.agent == Agent::Claude && uuid).then(|| format!("claude://resume?session={}", self.id))
+    }
+
     pub fn project(&self) -> String {
         self.directory
             .file_name()
@@ -289,6 +299,30 @@ mod tests {
         assert!(text.contains("Branch: fix"));
         assert!(text.find("older").unwrap() < text.find("newer").unwrap());
         assert!(text.contains("a.rs (+2 -1)"));
+    }
+
+    #[test]
+    fn only_claude_sessions_with_a_uuid_get_a_desktop_link() {
+        let mut session = Session {
+            id: "0b3f6c1a-9d2e-4f10-8a77-1c2d3e4f5a6b".into(),
+            agent: Agent::Claude,
+            title: String::new(),
+            model: String::new(),
+            directory: PathBuf::new(),
+            status: Status::Done,
+            summary: String::new(),
+            request: None,
+            updated: 0,
+            started: 0,
+            events: Vec::new(),
+        };
+
+        assert!(session.desktop_link().unwrap().ends_with(&session.id));
+        session.agent = Agent::OpenCode;
+        assert!(session.desktop_link().is_none());
+        session.agent = Agent::Claude;
+        session.id = "0b3f6c1a-9d2e-4f10-8a77-1c2d3e4f5a6b&q=x".into();
+        assert!(session.desktop_link().is_none());
     }
 
     #[test]

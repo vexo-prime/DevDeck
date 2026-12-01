@@ -6,6 +6,9 @@ All notable changes to DevDeck are documented here. The format follows [Keep a C
 
 ### Added
 
+- Hide a task from every list, with a way to bring hidden tasks back.
+- Open Claude sessions in the Claude desktop app.
+- Optional live plan limits for Claude and Codex.
 - Open chat button and Enter key to continue a session in a terminal.
 - Copy brief for handing a task to another agent.
 - Service suggestions found in recent projects, added with one click.
@@ -14,6 +17,7 @@ All notable changes to DevDeck are documented here. The format follows [Keep a C
 
 ### Changed
 
+- Search is on Ctrl+F and works in any keyboard layout.
 - Higher contrast, two-line task rows with a preview and a status word, and explained groups.
 - A clearer Services screen with a short how-it-works guide.
 

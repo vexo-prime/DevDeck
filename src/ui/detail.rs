@@ -30,6 +30,7 @@ pub fn view(state: &DevDeck) -> Element<'_, Message> {
             .size(12)
             .color(theme::fade(theme::MUTED, fade)),
         space::horizontal(),
+        quiet(Icon::EyeOff, "Hide", Message::Hide(session.key())),
         button(container(icon(Icon::Close, 14.0, theme::MUTED)).center(Fill))
             .width(26)
             .height(26)
@@ -119,7 +120,7 @@ fn decision<'a>(state: &'a DevDeck, session: &'a Session, fade: f32) -> Element<
 
     let (label, hint) = if session.status == Status::Waiting {
         let hint = if session.agent == Agent::OpenCode {
-            "Press Open chat below to answer.".to_string()
+            "Open the chat below to answer.".to_string()
         } else {
             format!("If the {} window is still open, answer there.", session.agent.name())
         };
@@ -135,8 +136,6 @@ fn decision<'a>(state: &'a DevDeck, session: &'a Session, fade: f32) -> Element<
             .size(14)
             .color(theme::fade(theme::INK, fade)),
         text(hint).size(12).color(theme::fade(theme::MUTED, fade)),
-        container(quiet(Icon::Check, "Remove from Needs you", Message::MarkReviewed(session.key())))
-            .padding(Padding { top: 6.0, ..Padding::ZERO }),
     ]
     .spacing(8);
 
@@ -249,15 +248,33 @@ fn changes<'a>(state: &'a DevDeck, session: &'a Session, fade: f32) -> Element<'
 }
 
 fn actions<'a>(state: &'a DevDeck, session: &'a Session) -> Element<'a, Message> {
-    let mut content =
-        column![primary(state, Icon::Chat, "Open chat", WIDTH - 44.0, Message::OpenChat(session.key()))]
-            .spacing(8);
+    let in_app = state.claude_app && session.desktop_link().is_some();
+    let open = if in_app {
+        row![
+            primary(state, Icon::Chat, "In Claude app", 190.0, Message::OpenInApp(session.key())),
+            quiet(Icon::Terminal, "In terminal", Message::OpenChat(session.key())),
+        ]
+        .spacing(8)
+        .align_y(Center)
+        .into()
+    } else {
+        primary(state, Icon::Chat, "Open chat in terminal", WIDTH - 44.0, Message::OpenChat(session.key()))
+    };
+    let mut content = column![open].spacing(8);
 
     if matches!(session.status, Status::Running | Status::Waiting) && session.agent != Agent::OpenCode {
         content = content.push(
-            text("This session may be open elsewhere. Opening it here starts a second client.")
+            text("If this session is open elsewhere, the terminal starts a second client.")
                 .size(11)
                 .color(theme::AMBER),
+        );
+    }
+
+    if session.agent == Agent::OpenCode {
+        content = content.push(
+            text("The OpenCode app cannot be told to open a specific chat, so this uses its CLI.")
+                .size(11)
+                .color(theme::MUTED),
         );
     }
 
@@ -265,7 +282,7 @@ fn actions<'a>(state: &'a DevDeck, session: &'a Session) -> Element<'a, Message>
         .push(
             row![
                 quiet(Icon::Copy, "Copy brief", Message::CopyBrief(session.key())),
-                quiet(Icon::Terminal, "Terminal", Message::OpenTerminal(session.directory.clone())),
+                quiet(Icon::Terminal, "Shell", Message::OpenTerminal(session.directory.clone())),
                 quiet(Icon::Folder, "Folder", Message::OpenFolder(session.directory.clone())),
             ]
             .spacing(8),

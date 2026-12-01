@@ -9,8 +9,9 @@ use iced::widget::{self, column, container, rule, stack};
 use iced::window::{self, Direction, UserAttention};
 use iced::{Element, Fill, Subscription, Task, Theme, clipboard, time};
 
-use crate::config::{self, Reviewed, ServiceSpec};
-use crate::model::{self, Repo, Session, Status, now_ms};
+use crate::config::{self, Memory, ServiceSpec};
+use crate::limits::{self, Credentials, Outcome};
+use crate::model::{self, Limit, Repo, Session, Status, now_ms};
 use crate::services::{self, State, Supervisor};
 use crate::source::{Locations, Scanner, Snapshot, demo};
 use crate::{launch, platform, theme, ui};
@@ -19,6 +20,7 @@ pub const SEARCH: widget::Id = widget::Id::new("search");
 pub const LIST: widget::Id = widget::Id::new("tasks");
 
 const REOPEN_AFTER: Duration = Duration::from_secs(3);
+const LIMITS_EVERY: Duration = Duration::from_secs(300);
 
 const POLL: Duration = Duration::from_millis(2500);
 const URGENT_FOR: u64 = 24 * 60 * 60 * 1000;
@@ -86,11 +88,15 @@ pub enum Message {
     Dismiss,
     Search(String),
     SearchSubmit,
-    MarkReviewed(String),
+    Hide(String),
+    ShowHidden,
+    LiveLimits(bool),
+    Limits(Option<Vec<Outcome>>),
     OpenFolder(PathBuf),
     OpenTerminal(PathBuf),
     CopyBrief(String),
     OpenChat(String),
+    OpenInApp(String),
     AddService(ServiceSpec),
     OpenPort(u16),
     ToggleService(usize),
@@ -136,7 +142,11 @@ pub struct DevDeck {
     pub swap: Animation<bool>,
     pub shine: Animation<bool>,
     pub switches: Vec<Animation<bool>>,
-    reviewed: Reviewed,
+    pub memory: Memory,
+    pub claude_app: bool,
+    pub online: Vec<Outcome>,
+    limits_due: Instant,
+    fetching: bool,
     home: PathBuf,
     scanner: Arc<Mutex<Scanner>>,
     scanning: bool,
@@ -156,8 +166,7 @@ fn smooth(state: bool, duration: u64) -> Animation<bool> {
 impl DevDeck {
     pub fn new(options: Options, home: PathBuf, locations: Locations) -> Self {
         let now = Instant::now();
-        let reviewed =
-            if options.demo { Reviewed::default() } else { Reviewed::load(&home.join("state.json")) };
+        let memory = if options.demo { Memory::default() } else { Memory::load(&home.join("state.json")) };
 
         let mut deck = Self {
             view: options.view.unwrap_or(View::Tasks),
@@ -178,7 +187,11 @@ impl DevDeck {
             swap: smooth(true, 360),
             shine: smooth(false, 760),
             switches: Vec::new(),
-            reviewed,
+            memory,
+            claude_app: !options.demo && launch::claude_app_installed(),
+            online: Vec::new(),
+            limits_due: now,
+            fetching: false,
             home,
             scanner: Arc::new(Mutex::new(Scanner::new(locations))),
             scanning: false,
@@ -291,6 +304,75 @@ impl DevDeck {
         self.switches.clear();
     }
 
+    fn fetch_limits(&mut self) -> Task<Message> {
+        if self.demo || !self.memory.live_limits || self.fetching || self.now < self.limits_due {
+            return Task::none();
+        }
+
+        self.fetching = true;
+        self.limits_due = self.now + LIMITS_EVERY;
+
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(|| limits::fetch(&Credentials::detect(), now_ms())).await.ok()
+            },
+            Message::Limits,
+        )
+    }
+
+    fn accept_limits(&mut self, outcomes: Vec<Outcome>) {
+        self.online = outcomes
+            .into_iter()
+            .map(|outcome| {
+                match (&outcome.result, self.online.iter().find(|old| old.agent == outcome.agent)) {
+                    (Err(error), Some(old)) if error.starts_with("asked too often") && old.result.is_ok() => {
+                        old.clone()
+                    }
+                    _ => outcome,
+                }
+            })
+            .collect();
+    }
+
+    pub fn limits(&self) -> Vec<&Limit> {
+        let live: Vec<&Limit> = self
+            .online
+            .iter()
+            .filter_map(|outcome| outcome.result.as_ref().ok())
+            .flatten()
+            .filter(|limit| limit.resets_at == 0 || limit.resets_at > self.clock)
+            .collect();
+        let local =
+            self.snapshot.limits.iter().filter(|limit| !live.iter().any(|other| other.agent == limit.agent));
+
+        live.iter().copied().chain(local).collect()
+    }
+
+    pub fn limit_problems(&self) -> Vec<String> {
+        self.online
+            .iter()
+            .filter_map(|outcome| {
+                outcome.result.as_ref().err().map(|error| format!("{}: {error}", outcome.agent.name()))
+            })
+            .collect()
+    }
+
+    pub fn is_fetching_limits(&self) -> bool {
+        self.fetching
+    }
+
+    pub fn hidden(&self) -> usize {
+        self.snapshot.sessions.iter().filter(|session| self.is_hidden(session)).count()
+    }
+
+    fn save_memory(&mut self) {
+        if !self.demo
+            && let Err(error) = self.memory.save(&self.home.join("state.json"))
+        {
+            self.notify(format!("Could not save: {error}"));
+        }
+    }
+
     fn receive(&mut self, report: Report) -> bool {
         match report.specs {
             Ok(specs) => {
@@ -312,7 +394,7 @@ impl DevDeck {
             .snapshot
             .sessions
             .iter()
-            .filter(|session| self.group(session) == Group::Attention)
+            .filter(|session| !self.is_hidden(session) && self.group(session) == Group::Attention)
             .map(Session::key)
             .collect();
         let arrived = !first && attention.difference(&self.attention).next().is_some();
@@ -358,17 +440,15 @@ impl DevDeck {
     pub fn group(&self, session: &Session) -> Group {
         match session.status {
             Status::Running => Group::Working,
-            Status::Waiting | Status::Failed
-                if self.clock.saturating_sub(session.updated) < URGENT_FOR && !self.is_reviewed(session) =>
-            {
+            Status::Waiting | Status::Failed if self.clock.saturating_sub(session.updated) < URGENT_FOR => {
                 Group::Attention
             }
             _ => Group::Finished,
         }
     }
 
-    pub fn is_reviewed(&self, session: &Session) -> bool {
-        self.reviewed.contains(&session.key(), session.updated)
+    pub fn is_hidden(&self, session: &Session) -> bool {
+        self.memory.is_hidden(&session.key(), session.updated)
     }
 
     pub fn matches(&self, session: &Session) -> bool {
@@ -391,6 +471,7 @@ impl DevDeck {
                 self.snapshot
                     .sessions
                     .iter()
+                    .filter(move |session| !self.is_hidden(session))
                     .filter(move |session| self.group(session) == group && self.matches(session))
                     .take(limit)
                     .map(move |session| (group, session))
@@ -399,7 +480,11 @@ impl DevDeck {
     }
 
     pub fn total(&self, group: Group) -> usize {
-        self.snapshot.sessions.iter().filter(|session| self.group(session) == group).count()
+        self.snapshot
+            .sessions
+            .iter()
+            .filter(|session| !self.is_hidden(session) && self.group(session) == group)
+            .count()
     }
 
     pub fn repo(&self, session: &Session) -> Option<&Repo> {
@@ -457,6 +542,37 @@ impl DevDeck {
         }
 
         recent
+    }
+
+    fn hide(&mut self, key: String) {
+        if let Some(updated) = self.find(&key).map(|session| session.updated) {
+            self.attention.remove(&key);
+            self.memory.hide(key.clone(), updated);
+
+            if self.selected.as_ref() == Some(&key) {
+                self.dismiss();
+            }
+
+            self.notify("Hidden until it has new activity");
+            self.save_memory();
+        }
+    }
+
+    fn desktop_link(&self, key: &str) -> Option<String> {
+        self.find(key).filter(|_| self.claude_app).and_then(Session::desktop_link)
+    }
+
+    fn open_in_app(&mut self, key: &str) {
+        if self.demo {
+            self.notify("Demo sessions have no real chat");
+        } else if let Some(link) = self.desktop_link(key)
+            && !self.just_opened(key)
+        {
+            match launch::open_link(&link) {
+                Ok(()) => self.notify("Opening the chat in the Claude app…"),
+                Err(error) => self.notify(format!("Could not open the Claude app: {error}")),
+            }
+        }
     }
 
     fn open_chat(&mut self, key: &str) -> Task<Message> {
@@ -572,16 +688,31 @@ impl DevDeck {
                     self.select(key);
                 }
             }
-            Message::MarkReviewed(key) => {
-                if let Some(updated) = self.find(&key).map(|session| session.updated) {
-                    self.reviewed.insert(key.clone(), updated);
-                    self.attention.remove(&key);
+            Message::Hide(key) => self.hide(key),
+            Message::ShowHidden => {
+                self.memory.show_all();
+                self.save_memory();
+            }
+            Message::LiveLimits(enabled) => {
+                if self.demo {
+                    self.notify("Demo limits are sample values");
+                } else {
+                    self.memory.live_limits = enabled;
+                    self.online.clear();
+                    self.limits_due = self.now;
+                    self.save_memory();
 
-                    if !self.demo
-                        && let Err(error) = self.reviewed.save(&self.home.join("state.json"))
-                    {
-                        self.notify(format!("Could not save: {error}"));
+                    if enabled {
+                        self.notify("Asking Claude and Codex for your limits…");
+                        return self.fetch_limits();
                     }
+                }
+            }
+            Message::Limits(outcomes) => {
+                self.fetching = false;
+
+                if let Some(outcomes) = outcomes.filter(|_| self.memory.live_limits) {
+                    self.accept_limits(outcomes);
                 }
             }
             Message::OpenFolder(path) => {
@@ -599,6 +730,7 @@ impl DevDeck {
                 }
             }
             Message::OpenChat(key) => return self.open_chat(&key),
+            Message::OpenInApp(key) => self.open_in_app(&key),
             Message::CopyBrief(key) => {
                 if let Some(session) = self.find(&key) {
                     let text = model::brief(session, self.repo(session));
@@ -665,21 +797,32 @@ impl DevDeck {
             Message::Shine(hovered) => {
                 self.shine = if hovered { smooth(false, 760).go(true, self.now) } else { smooth(false, 760) };
             }
-            Message::Key(keyboard::Event::KeyPressed { key, modifiers, repeat, .. }) => match key {
-                Key::Character(character) if modifiers.command() && character.as_str() == "k" => {
-                    self.view = View::Tasks;
-                    return widget::operation::focus(SEARCH);
-                }
-                Key::Named(Named::Escape) if self.selected.is_some() => self.dismiss(),
-                Key::Named(Named::ArrowDown) if self.view == View::Tasks => return self.step(1),
-                Key::Named(Named::ArrowUp) if self.view == View::Tasks => return self.step(-1),
-                Key::Named(Named::Enter) if !repeat && modifiers.is_empty() => {
-                    if let Some(key) = self.enter_target() {
-                        return self.open_chat(&key);
+            Message::Key(keyboard::Event::KeyPressed { key, physical_key, modifiers, repeat, .. }) => {
+                match key {
+                    Key::Character(_) if modifiers.command() && is_search_key(&key, physical_key) => {
+                        self.view = View::Tasks;
+                        return widget::operation::focus(SEARCH);
                     }
+                    Key::Named(Named::Delete) if !repeat && self.view == View::Tasks => {
+                        if let Some(key) = self.enter_target() {
+                            self.hide(key);
+                        }
+                    }
+                    Key::Named(Named::Escape) if self.selected.is_some() => self.dismiss(),
+                    Key::Named(Named::ArrowDown) if self.view == View::Tasks => return self.step(1),
+                    Key::Named(Named::ArrowUp) if self.view == View::Tasks => return self.step(-1),
+                    Key::Named(Named::Enter) if !repeat && modifiers.is_empty() => {
+                        if let Some(key) = self.enter_target() {
+                            if self.desktop_link(&key).is_some() {
+                                self.open_in_app(&key);
+                            } else {
+                                return self.open_chat(&key);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             Message::Key(_) | Message::Frame => {}
             Message::Poll => {
                 if self.notice.as_ref().is_some_and(|(_, at)| self.now.duration_since(*at) > NOTICE_FOR) {
@@ -691,7 +834,7 @@ impl DevDeck {
                     self.sync_switches();
                 }
 
-                return Task::batch([self.scan(), self.probe()]);
+                return Task::batch([self.scan(), self.probe(), self.fetch_limits()]);
             }
             Message::Probed(generation, open) => {
                 self.probing = false;
@@ -772,6 +915,10 @@ impl DevDeck {
     }
 }
 
+fn is_search_key(key: &Key, physical: keyboard::key::Physical) -> bool {
+    matches!(key.to_latin(physical), Some('f' | 'F' | 'k' | 'K'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -797,18 +944,61 @@ mod tests {
     }
 
     #[test]
-    fn marking_reviewed_moves_a_session_out_of_the_inbox_until_it_changes() {
+    fn hiding_removes_a_task_everywhere_until_it_changes() {
         let mut deck = deck();
         let failed = key(&deck, Status::Failed);
+        let shown = deck.visible().len();
+        let _ = deck.update(Message::Select(failed.clone()));
 
-        let _ = deck.update(Message::MarkReviewed(failed.clone()));
+        let _ = deck.update(Message::Hide(failed.clone()));
+        assert_eq!(deck.visible().len(), shown - 1);
         assert_eq!(deck.total(Group::Attention), 1);
+        assert_eq!(deck.total(Group::Finished), 2);
+        assert_eq!(deck.selected, None);
+        assert_eq!(deck.hidden(), 1);
 
         let mut snapshot = deck.snapshot.clone();
         snapshot.sessions.iter_mut().find(|s| s.key() == failed).unwrap().updated += 1;
-
         assert!(deck.apply(snapshot));
-        assert_eq!(deck.total(Group::Attention), 2);
+        assert_eq!(deck.visible().len(), shown);
+    }
+
+    #[test]
+    fn hidden_tasks_can_be_brought_back() {
+        let mut deck = deck();
+        let failed = key(&deck, Status::Failed);
+        let _ = deck.update(Message::Hide(failed));
+
+        let _ = deck.update(Message::ShowHidden);
+
+        assert_eq!(deck.hidden(), 0);
+    }
+
+    #[test]
+    fn the_search_shortcut_works_in_any_keyboard_layout() {
+        use keyboard::key::{Code, Physical};
+
+        assert!(is_search_key(&Key::Character("f".into()), Physical::Code(Code::KeyF)));
+        assert!(is_search_key(&Key::Character("а".into()), Physical::Code(Code::KeyF)));
+        assert!(is_search_key(&Key::Character("л".into()), Physical::Code(Code::KeyK)));
+        assert!(!is_search_key(&Key::Character("ы".into()), Physical::Code(Code::KeyS)));
+    }
+
+    #[test]
+    fn live_limits_replace_local_ones_and_survive_throttling() {
+        let mut deck = deck();
+        let live = Limit { agent: model::Agent::Codex, label: "5h".into(), used: 0.9, resets_at: 0 };
+
+        deck.accept_limits(vec![Outcome { agent: model::Agent::Codex, result: Ok(vec![live.clone()]) }]);
+        assert_eq!(deck.limits(), [&live]);
+
+        let throttled = Err("asked too often, will retry".to_string());
+        deck.accept_limits(vec![Outcome { agent: model::Agent::Codex, result: throttled }]);
+        assert_eq!(deck.limits(), [&live]);
+
+        deck.accept_limits(vec![Outcome { agent: model::Agent::Codex, result: Err("no connection".into()) }]);
+        assert_eq!(deck.limits().len(), 2);
+        assert_eq!(deck.limit_problems(), ["Codex: no connection"]);
     }
 
     #[test]

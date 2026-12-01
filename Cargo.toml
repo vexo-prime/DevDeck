@@ -3,7 +3,8 @@ name = "devdeck"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "A calm, native control room for your AI coding agents and local dev services."
+description = "Desktop dashboard for Claude Code, Codex, OpenCode, and local dev services."
+repository = "https://github.com/vexo-prime/DevDeck"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 keywords = ["ai", "agents", "developer-tools", "iced", "dashboard"]
@@ -20,6 +21,7 @@ serde_json = "1.0.154"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", default-features = false, features = ["rt"] }
 toml = "1.2.3"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [profile.release]
 lto = "thin"
