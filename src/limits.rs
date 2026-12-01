@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -45,11 +46,23 @@ struct Request {
     headers: Vec<(&'static str, Secret)>,
 }
 
-pub fn fetch(credentials: &Credentials, now: u64) -> Vec<Outcome> {
-    let mut outcomes = Vec::new();
+pub fn fetch(credentials: &Credentials, now: u64, cancelled: &AtomicBool) -> Vec<Outcome> {
+    fetch_with(credentials, now, cancelled, send)
+}
 
-    if let Some(file) = read(&credentials.claude)
+fn fetch_with(
+    credentials: &Credentials,
+    now: u64,
+    cancelled: &AtomicBool,
+    send: impl Fn(&Request) -> Result<Value, String>,
+) -> Vec<Outcome> {
+    let mut outcomes = Vec::new();
+    let active = || !cancelled.load(Ordering::Acquire);
+
+    if active()
+        && let Some(file) = read(&credentials.claude)
         && file["claudeAiOauth"].is_object()
+        && active()
     {
         let result = claude_request(&file, now)
             .and_then(|request| send(&request))
@@ -57,8 +70,10 @@ pub fn fetch(credentials: &Credentials, now: u64) -> Vec<Outcome> {
         outcomes.push(Outcome { agent: Agent::Claude, result });
     }
 
-    if let Some(file) = read(&credentials.codex)
+    if active()
+        && let Some(file) = read(&credentials.codex)
         && file["tokens"].is_object()
+        && active()
     {
         let result =
             codex_request(&file).and_then(|request| send(&request)).and_then(|body| codex_limits(&body));
@@ -218,5 +233,25 @@ mod tests {
         let file = json!({"claudeAiOauth": {"accessToken": "a", "refreshToken": "r", "expiresAt": 10}});
 
         assert!(claude_request(&file, 11).is_err());
+    }
+
+    #[test]
+    fn opting_out_during_claude_skips_the_codex_request() {
+        let directory = tempfile::tempdir().unwrap();
+        let credentials = Credentials {
+            claude: directory.path().join("claude.json"),
+            codex: directory.path().join("codex.json"),
+        };
+        fs::write(&credentials.claude, r#"{"claudeAiOauth":{"accessToken":"sample"}}"#).unwrap();
+        fs::write(&credentials.codex, r#"{"tokens":{"access_token":"sample"}}"#).unwrap();
+        let cancelled = AtomicBool::new(false);
+
+        let outcomes = fetch_with(&credentials, 0, &cancelled, |request| {
+            assert_eq!(request.url, CLAUDE_URL);
+            cancelled.store(true, Ordering::Release);
+            Ok(json!({"five_hour": {"utilization": 20}}))
+        });
+
+        assert_eq!(outcomes.len(), 1);
     }
 }

@@ -62,7 +62,7 @@ cargo run --release --locked -- --demo --view services
 | --- | --- |
 | <kbd>Ctrl</kbd> + <kbd>F</kbd> | Search tasks |
 | <kbd>↑</kbd> / <kbd>↓</kbd> | Browse tasks |
-| <kbd>Enter</kbd> | Open the selected chat |
+| <kbd>Enter</kbd> | Open the selected chat in a terminal |
 | <kbd>Delete</kbd> | Hide the selected task |
 | <kbd>Esc</kbd> | Close the task panel |
 

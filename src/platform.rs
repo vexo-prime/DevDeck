@@ -4,11 +4,9 @@ use std::process::Command;
 #[cfg(windows)]
 pub const NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(windows)]
 pub fn hide_window(command: &mut Command) {
-    #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(command, NO_WINDOW);
-    #[cfg(not(windows))]
-    let _ = command;
 }
 
 pub fn shell(line: &str) -> Command {

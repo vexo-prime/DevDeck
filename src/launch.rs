@@ -45,31 +45,51 @@ fn search(paths: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
     })
 }
 
+#[cfg(windows)]
 pub fn claude_app_installed() -> bool {
-    let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|_| cfg!(windows)) else {
-        return false;
-    };
+    use windows_sys::Win32::UI::Shell::{ASSOCF_IS_PROTOCOL, ASSOCSTR_PROGID, AssocQueryStringW};
 
-    local.join("AnthropicClaude").is_dir()
-        || std::fs::read_dir(local.join("Packages"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|entry| entry.file_name().to_string_lossy().starts_with("Claude_"))
+    let scheme: Vec<u16> = "claude\0".encode_utf16().collect();
+    let mut length = 0;
+    let status = unsafe {
+        AssocQueryStringW(
+            ASSOCF_IS_PROTOCOL,
+            ASSOCSTR_PROGID,
+            scheme.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            &mut length,
+        )
+    };
+    status == 1 && length > 1
 }
 
+#[cfg(not(windows))]
+pub fn claude_app_installed() -> bool {
+    false
+}
+
+#[cfg(windows)]
 pub fn open_link(link: &str) -> Result<()> {
-    if !cfg!(windows) {
-        return Err(ErrorKind::Unsupported.into());
-    }
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
 
-    let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    let link: Vec<u16> = link.encode_utf16().chain([0]).collect();
+    let status = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            link.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    if status > 32 { Ok(()) } else { Err(Error::other(format!("Windows shell error {status}"))) }
+}
 
-    std::process::Command::new(system.join("System32").join("rundll32.exe"))
-        .arg("url.dll,FileProtocolHandler")
-        .arg(link)
-        .spawn()
-        .map(drop)
+#[cfg(not(windows))]
+pub fn open_link(_: &str) -> Result<()> {
+    Err(ErrorKind::Unsupported.into())
 }
 
 pub fn chat(program: &Path, arguments: &[String], directory: &Path) -> Result<()> {

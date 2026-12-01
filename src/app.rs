@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -146,7 +147,7 @@ pub struct DevDeck {
     pub claude_app: bool,
     pub online: Vec<Outcome>,
     limits_due: Instant,
-    fetching: bool,
+    limits_cancelled: Option<Arc<AtomicBool>>,
     home: PathBuf,
     scanner: Arc<Mutex<Scanner>>,
     scanning: bool,
@@ -191,7 +192,7 @@ impl DevDeck {
             claude_app: !options.demo && launch::claude_app_installed(),
             online: Vec::new(),
             limits_due: now,
-            fetching: false,
+            limits_cancelled: None,
             home,
             scanner: Arc::new(Mutex::new(Scanner::new(locations))),
             scanning: false,
@@ -305,16 +306,25 @@ impl DevDeck {
     }
 
     fn fetch_limits(&mut self) -> Task<Message> {
-        if self.demo || !self.memory.live_limits || self.fetching || self.now < self.limits_due {
+        if self.demo
+            || !self.memory.live_limits
+            || self.limits_cancelled.is_some()
+            || self.now < self.limits_due
+        {
             return Task::none();
         }
 
-        self.fetching = true;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.limits_cancelled = Some(Arc::clone(&cancelled));
         self.limits_due = self.now + LIMITS_EVERY;
 
         Task::perform(
             async move {
-                tokio::task::spawn_blocking(|| limits::fetch(&Credentials::detect(), now_ms())).await.ok()
+                tokio::task::spawn_blocking(move || {
+                    limits::fetch(&Credentials::detect(), now_ms(), &cancelled)
+                })
+                .await
+                .ok()
             },
             Message::Limits,
         )
@@ -358,7 +368,7 @@ impl DevDeck {
     }
 
     pub fn is_fetching_limits(&self) -> bool {
-        self.fetching
+        self.memory.live_limits && self.limits_cancelled.is_some()
     }
 
     pub fn hidden(&self) -> usize {
@@ -570,7 +580,9 @@ impl DevDeck {
         {
             match launch::open_link(&link) {
                 Ok(()) => self.notify("Opening the chat in the Claude app…"),
-                Err(error) => self.notify(format!("Could not open the Claude app: {error}")),
+                Err(error) => {
+                    self.notify(format!("Could not open the Claude app: {error}. Use In terminal."))
+                }
             }
         }
     }
@@ -698,6 +710,9 @@ impl DevDeck {
                     self.notify("Demo limits are sample values");
                 } else {
                     self.memory.live_limits = enabled;
+                    if !enabled && let Some(cancelled) = &self.limits_cancelled {
+                        cancelled.store(true, Ordering::Release);
+                    }
                     self.online.clear();
                     self.limits_due = self.now;
                     self.save_memory();
@@ -709,7 +724,10 @@ impl DevDeck {
                 }
             }
             Message::Limits(outcomes) => {
-                self.fetching = false;
+                let cancelled = self.limits_cancelled.take().is_some_and(|flag| flag.load(Ordering::Acquire));
+                if cancelled {
+                    return self.fetch_limits();
+                }
 
                 if let Some(outcomes) = outcomes.filter(|_| self.memory.live_limits) {
                     self.accept_limits(outcomes);
@@ -813,11 +831,7 @@ impl DevDeck {
                     Key::Named(Named::ArrowUp) if self.view == View::Tasks => return self.step(-1),
                     Key::Named(Named::Enter) if !repeat && modifiers.is_empty() => {
                         if let Some(key) = self.enter_target() {
-                            if self.desktop_link(&key).is_some() {
-                                self.open_in_app(&key);
-                            } else {
-                                return self.open_chat(&key);
-                            }
+                            return self.open_chat(&key);
                         }
                     }
                     _ => {}
