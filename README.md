@@ -2,7 +2,7 @@
   <img src="docs/assets/logo.svg" width="72" height="72" alt="DevDeck logo">
   <h1>DevDeck</h1>
   <p>See which coding agents need a reply and which local services are running.</p>
-  <p><a href="#run">Run</a> · <a href="#demo">Demo</a> · <a href="#shortcuts">Shortcuts</a> · <a href="CHANGELOG.md">Changelog</a></p>
+  <p><a href="https://github.com/vexo-prime/DevDeck/releases/latest"><strong>Download for Windows</strong></a> · <a href="#run">Build</a> · <a href="#demo">Demo</a> · <a href="#shortcuts">Shortcuts</a></p>
 </div>
 
 ![DevDeck showing an agent's question next to the task list](docs/screenshots/detail.png)
@@ -13,7 +13,9 @@
 
 ## Run
 
-With [Rust](https://rustup.rs) 1.88+ and Git:
+On Windows x64, download the ZIP from [Releases](https://github.com/vexo-prime/DevDeck/releases/latest), extract it, and open `DevDeck.exe`.
+
+To build from source with [Rust](https://rustup.rs) 1.88+ and Git:
 
 ```sh
 git clone https://github.com/vexo-prime/DevDeck.git
