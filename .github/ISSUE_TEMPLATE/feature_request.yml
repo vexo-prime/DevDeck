@@ -1,0 +1,15 @@
+name: Idea
+description: A moment in your agent workflow that DevDeck should make easier
+labels: [idea]
+body:
+  - type: textarea
+    id: moment
+    attributes:
+      label: The moment that hurts
+      description: Describe the situation, which agents and tools you were using and what you had to do by hand.
+    validations:
+      required: true
+  - type: textarea
+    id: wish
+    attributes:
+      label: What would make it better?
